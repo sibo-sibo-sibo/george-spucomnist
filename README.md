@@ -1,35 +1,43 @@
-# GEORGE on SpuCoMNIST — Mitigating Spurious Correlations
+# GEORGE on SpuCoMNIST
 
-Coding assignment: implement the **GEORGE** method ([Sohoni et al., NeurIPS 2020 — *No Subclass Left Behind*](https://arxiv.org/abs/2011.12945)) to remedy spurious correlations on **SpuCoMNIST**, using the [SpuCo package](https://spuco.readthedocs.io/).
+Implementation of the GEORGE method ([Sohoni et al., NeurIPS 2020](https://arxiv.org/abs/2011.12945)) for mitigating spurious correlations on SpuCoMNIST, using the [SpuCo package](https://spuco.readthedocs.io/).
 
-**Notebook (code + outputs): [`george_spucomnist.ipynb`](george_spucomnist.ipynb)**
+All code and outputs are in `george_spucomnist.ipynb`.
 
-## Method
+## Setup
 
-SpuCoMNIST pairs each of 5 digit classes with a background color that is spuriously correlated with the label (correlation strength 0.995 in the training split). A standard ERM model learns the color shortcut and gets **0% worst-group accuracy** on the uncorrelated test set. GEORGE fixes this **without ground-truth group labels**, in 3 steps:
+SpuCoMNIST groups the MNIST digits into 5 classes and colors the background so that it matches the class for 99.5% of training images. The test split is uncorrelated. A LeNet trained normally just learns to read the background color: it gets 99.5% average test accuracy but 0% on every group where the color disagrees with the class.
 
-1. **ERM training** — train a LeNet with standard empirical risk minimization (`spuco.robust_train.ERM`), deliberately **underfit** (1 epoch) so the model still misclassifies minority examples by their background color.
-2. **Cluster inputs by their ERM outputs** — collect the ERM model's output logits for every training example and cluster them per class with KMeans, k=2 (`spuco.group_inference.Cluster`). Minority examples get logits pointing at the wrong class, so they separate into near-pure clusters — the *inferred groups*.
-3. **Group-balanced retraining** — retrain a fresh model with `spuco.robust_train.GroupBalanceBatchERM`, sampling each inferred group equally in every batch.
+GEORGE tries to fix this without access to group labels:
 
-## Results (worst-group accuracy on ground-truth test groups)
+1. Train a model with plain ERM. I only train it for 1 epoch, which matters (see notes below).
+2. Get the ERM model's output logits for every training example and cluster them within each class (KMeans, k=2). Since the ERM model classifies by color, minority examples get logits pointing at the wrong class, so they end up in their own cluster. These clusters are used as inferred groups.
+3. Train a fresh model with SpuCo's GroupBalanceBatchERM, which samples each inferred group equally in every batch.
 
-| Model | Average acc | Worst-group acc |
+## Results
+
+Worst-group accuracy on the ground-truth test groups:
+
+| | avg acc | worst-group acc |
 |---|---|---|
-| ERM | ~99.5% | 0% |
-| **GEORGE** | ~99.6% | **~31%** |
-| Oracle (ground-truth groups, upper bound for step 3) | ~99.2% | ~47% |
+| ERM | 99.49 | 0.00 |
+| GEORGE | 99.65 | 30.75 |
 
-Two findings from this hard setting, documented in the notebook:
-- **The clustered model must be underfit.** A 3-epoch ERM model reaches 100% train accuracy by memorizing the ~240 minority training examples; their logits then stop encoding the spurious grouping and the pipeline collapses to 0% worst-group accuracy.
-- **Cluster-size heuristics can silently discard the minority.** SpuCo's `GeorgeInference` (UMAP + GMM) prunes clusters below 25 examples / 0.5% of a class — larger than the minority subgroups themselves at correlation 0.995 — so direct KMeans on the logits is used instead.
+For comparison, balancing with the ground-truth groups instead of the inferred ones (oracle) gets to about 47% worst-group under the same training budget, so the inferred groups recover a decent fraction of that. The clustering itself works essentially perfectly here: every inferred minority cluster is 100% minority, and together they contain all 243 minority training examples (there's a sanity-check cell in the notebook that verifies this against the true spurious labels, analysis only).
 
-## Reproduce
+## Notes
 
-```bash
+Two things I ran into that seem worth writing down:
+
+- The ERM model used for clustering has to be underfit. With 3 epochs it reaches 100% train accuracy, i.e. it memorizes the ~240 minority training examples, and once it predicts them correctly their logits no longer look any different from majority logits. Clustering then finds nothing and the whole pipeline collapses back to 0% worst-group. With 1 epoch the model is still a pure color classifier (train accuracy lands at 99.49%, basically the majority fraction) and the minorities separate cleanly.
+- SpuCo ships a GeorgeInference class (UMAP + GMM with automatic cluster count) for step 2, but it silently drops clusters smaller than 25 examples / 0.5% of a class. At correlation 0.995 the minority subgroups are ~10-50 examples each, so it prunes exactly the clusters we care about and reassigns those points to majority clusters. Plain KMeans on the logits doesn't have this problem.
+
+## Running it
+
+```
 python3 -m venv .venv && source .venv/bin/activate
-pip install spuco jupyter "matplotlib<3.9"  # SpuCo uses matplotlib.cm.get_cmap, removed in 3.9
+pip install spuco jupyter "matplotlib<3.9"
 jupyter nbconvert --to notebook --execute --inplace george_spucomnist.ipynb
 ```
 
-MNIST downloads automatically to `./data/mnist/`. Runs on CUDA, Apple MPS, or CPU (auto-detected). Total runtime is ~20 minutes on an Apple-silicon Mac.
+matplotlib is pinned because spuco still calls matplotlib.cm.get_cmap, which was removed in 3.9. MNIST downloads to ./data/mnist/ on first run. Takes about 20 minutes on an M-series Mac (uses MPS if available, otherwise CUDA/CPU).
