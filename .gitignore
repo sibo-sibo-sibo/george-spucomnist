@@ -1,0 +1,10 @@
+.venv/
+data/
+__pycache__/
+.ipynb_checkpoints/
+.omc/
+.DS_Store
+*.log
+*.pt
+debug_*.py
+build_notebook.py
